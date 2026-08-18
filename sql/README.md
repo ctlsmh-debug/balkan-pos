@@ -1,56 +1,91 @@
-# Supabase envanter senkronizasyonu
+# Çift yönlü Supabase envanter senkronizasyonu
 
-Bu SQL'ler `balkan-pos` uygulamasındaki normalize tablo yapısına göre hazırlanmıştır:
+Bu paket iki Supabase projesi arasında **asimetrik çift yönlü** senkronizasyon kurar. Balkan POS envanterin ana kaynağıdır; AuraButik yalnızca yeni sipariş hareketlerini Balkan POS'a gönderir.
+
+## Akış ve zamanlama
+
+### Her 5 dakikada: Balkan POS → AuraButik
+
+- Ortak barkodlarda AuraButik `stock` değeri Balkan POS `stock` değerine **eşitlenir**; stoklar toplanmaz.
+- Ortak barkodların bağlı olduğu üründe AuraButik `purchase_price` ve `sale_price` değerleri Balkan POS'a eşitlenir.
+- Kurulum sırasında Balkan POS'a son 5 dakikada eklenmiş ürünler ve kurulumdan sonra eklenecek tüm yeni ürünler AuraButik'e aktarılır.
+- Yeni ürün için hedefte kendi `products.id` değeri üretilir; varyantlar barkoda göre eklenir.
+- AuraButik'ten ürün silinmez.
+
+Yeni ürünlerde yalnızca kayan bir “son 5 dakika” filtresi kullanmak cron geciktiğinde ürün kaçırabilir. Bunun yerine ilk kurulum zamanı `inventory_sync.sync_state` içinde `şimdi - 5 dakika` olarak saklanır. Job her 5 dakikada çalışır ve bu başlangıçtan sonraki eksikleri idempotent olarak tamamlar. Böylece gecikme/kesinti ürün kaybettirmez.
+
+### Her 1 dakikada: AuraButik siparişi → Balkan POS stok düşümü
+
+- AuraButik'te oluşan yeni `sale_items` satırları okunur.
+- İlgili barkodun Balkan POS stoğundan sipariş miktarı düşülür.
+- Her AuraButik sipariş satırı kaynak `sale_items.id` değeriyle `processed_aurabutik_sale_items` tablosuna kaydedilir ve **yalnızca bir kez** uygulanır.
+- Balkan POS'ta barkod bulunamazsa diğer siparişler devam eder; hatalı satır kaydedilir ve sonraki dakikada yeniden denenir.
+- AuraButik stok değeri Balkan POS'a doğrudan kopyalanmaz. Yalnızca sipariş hareketi gönderilir; böylece iki tarafın birbirinin stok değerini sürekli ezdiği bir döngü oluşmaz.
+
+Sonuçta Balkan POS stok için ana kaynaktır. AuraButik siparişi en geç yaklaşık 1 dakika içinde Balkan POS'a uygulanır; sonraki 5 dakikalık envanter job'ı güncel Balkan POS stoğunu tekrar AuraButik'e taşır.
+
+## Beklenen tablo şeması
+
+SQL'ler iki projede de mevcut Balkan POS şemasının bulunduğunu varsayar:
 
 - `products`: `id`, `name`, `category`, `brand`, `source`, `purchase_price`, `sale_price`, `created_at`
 - `product_variants`: `id`, `product_id`, `size`, `color`, `stock`, `barcode`
-- `system_logs`: `barcode`, `old_stock`, `new_stock`, `old_price`, `new_price`
+- `sales`: en az `id`, `created_at`
+- `sale_items`: en az `id`, `sale_id`, `barcode`, `qty`
+- Opsiyonel `system_logs`: `barcode`, `old_stock`, `new_stock`, `old_price`, `new_price`
 
-## Varsayılan yön
+AuraButik sipariş tabloları `orders/order_items` gibi farklı isim veya kolon kullanıyorsa 05 ve 06 numaralı dosyalar çalıştırılmadan önce uyarlanmalıdır.
 
-- **Kaynak:** Balkan POS Supabase
-- **Hedef:** AuraButik Supabase
+## Kurulum sırası
 
-SQL her zaman **çalıştırıldığı Supabase projesini hedef** kabul eder. Yön ters olacaksa dosyaları Balkan POS projesinde çalıştırıp FDW bağlantısını AuraButik'e yöneltin.
+Önce iki projenin de yedeğini alın.
 
-GitHub'daki uygulama kodu iki farklı Supabase veritabanını doğrudan birbirine bağlamaz. Bu nedenle iki Postgres veritabanı arasında `postgres_fdw` kullanılır.
-
-## Ne yapar?
-
-1. Kaynak ve hedefte aynı `barcode` bulunan bütün varyantların hedef `stock` değerini kaynak değere **eşitler**. Stokları toplamaz.
-2. Eşleşen barkodun bağlı olduğu hedef üründe `purchase_price` ve `sale_price` değerlerini kaynağa eşitler.
-3. Kaynakta son 15 gün içinde (`current_timestamp - interval '15 days'` sonrasında) oluşturulan ürünleri dikkate alır; hedefte eksik barkodları ekler.
-4. Ürün hedefte hiç yoksa `products` kaydını hedefin kendi ID değeriyle oluşturur, ardından varyantları ekler.
-5. Hedeften ürün veya varyant silmez.
-6. Hedefte `system_logs` varsa stok ve satış fiyatı değişikliklerini bu tabloya yazar.
-7. Hata halinde transaction tamamen geri alınır. Aynı senkronizasyon tekrar güvenle çalıştırılabilir.
-
-## Çalıştırma sırası
-
-Tüm dosyaları **hedef AuraButik Supabase > SQL Editor** içinde sırayla çalıştırın:
+### A. AuraButik Supabase SQL Editor
 
 1. [`01_setup_source_fdw.sql`](./01_setup_source_fdw.sql)
-   - Yer tutucuları kaynak projenin **Session pooler** bağlantı bilgileriyle değiştirin.
-   - Port `5432` kullanın; transaction pooler portu `6543` bu iş için uygun değildir.
-   - Gerçek parolayı Git'e veya bu repodaki dosyaya kaydetmeyin.
+   - Kaynak olarak **Balkan POS Session pooler** bilgilerini girin.
+   - Port `5432` kullanın; `6543` kullanmayın.
 2. [`02_preview_inventory_sync.sql`](./02_preview_inventory_sync.sql)
-   - İlk sorguda mükerrer/boş barkod çıkmamalı.
-   - Özet ve yeni ürün listesini kontrol edin.
-3. Hedef veritabanının yedeğini alın.
-4. [`03_sync_inventory.sql`](./03_sync_inventory.sql)
-   - Stok ve fiyat güncellemelerini yapar, son 15 günlük eksikleri ekler.
-   - Son sorgudaki `son_15_gunden_hedefte_eksik_barkod` değeri `0` olmalı.
-5. Tek seferlik aktarım ise [`04_cleanup_source_fdw.sql`](./04_cleanup_source_fdw.sql) çalıştırın.
+   - Mükerrer/boş barkod sonucu çıkmamalı.
+   - Son 5 dakikalık yeni ürün listesini kontrol edin.
+3. [`03_sync_inventory.sql`](./03_sync_inventory.sql)
+   - Kalıcı senkronizasyon fonksiyonunu kurar ve ilk kez manuel çalıştırır.
+   - Sonuç JSON'unda `status: "ok"` beklenir.
+4. [`04_schedule_inventory_sync_5min.sql`](./04_schedule_inventory_sync_5min.sql)
+   - Envanter fonksiyonunu `*/5 * * * *` ile 5 dakikada bir planlar.
 
-## Bağlantı notu
+### B. Balkan POS Supabase SQL Editor
 
-Supabase `postgres_fdw` uzantısını destekler. Doğrudan bağlantı (`db.PROJECT_REF.supabase.co:5432`) IPv6 gerektirebilir. Bağlantı kurulamazsa kaynak projenin **Connect > Session pooler** host, port, veritabanı ve kullanıcı değerlerini olduğu gibi kullanın.
+5. [`05_setup_aurabutik_orders_fdw_on_balkan.sql`](./05_setup_aurabutik_orders_fdw_on_balkan.sql)
+   - Kaynak olarak **AuraButik Session pooler** bilgilerini girin.
+   - AuraButik'ten yalnızca `sales` ve `sale_items` tablolarını foreign table olarak içe aktarır.
+6. [`06_install_aurabutik_order_pull.sql`](./06_install_aurabutik_order_pull.sql)
+   - Siparişleri tam bir kez uygulayan fonksiyon ve takip tablolarını kurar.
+   - Kurulum anındaki yarışı önlemek için ilk aktivasyonda son 1 dakikayı kapsar; eski siparişleri topluca işlemez.
+7. [`07_schedule_order_stock_pull_1min.sql`](./07_schedule_order_stock_pull_1min.sql)
+   - Sipariş kontrolünü `* * * * *` ile dakikada bir planlar.
 
-## Güvenlik ve veri kuralları
+## İzleme ve test
 
-- İlk gerçek çalıştırmadan önce hedef yedeği alın.
-- İki tabloda da `barcode` değerlerinin tekil olması gerekir. SQL mükerrer veya boş barkod görürse işlem yapmadan durur.
-- Bir kaynak ürünün barkodları hedefte birden fazla ürüne dağılmışsa veya tersi olmuşsa işlem yanlış eşleme yapmamak için durur.
-- Yeni ürün filtresi `products.created_at` kolonunu kullanır. Kolon yoksa önce her iki projeye de bu kolonun doğru varsayılan değerle eklenmesi gerekir.
-- Kaynak DB parolası native `postgres_fdw` user mapping içinde tutulur. Sürekli senkronizasyon gerekmiyorsa işlemden sonra cleanup dosyasını çalıştırın.
-- Düzenli otomasyon düşünülüyorsa doğrudan SQL dosyasına parola koymak yerine ayrı bir ETL/Edge Function ve secret yönetimi tercih edilmelidir.
+- AuraButik'te [`08a_monitor_aurabutik_inventory_job.sql`](./08a_monitor_aurabutik_inventory_job.sql)
+- Balkan POS'ta [`08b_monitor_balkan_order_job.sql`](./08b_monitor_balkan_order_job.sql)
+
+Önerilen test:
+
+1. Balkan POS'ta test barkodunun iki projedeki başlangıç stokunu not edin.
+2. AuraButik'te bu barkoddan 1 adet test siparişi oluşturun.
+3. Bir dakika sonra Balkan POS'taki stok ve `processed_aurabutik_sale_items` kaydını kontrol edin.
+4. Beş dakika sonra iki projenin stoklarının Balkan POS'taki güncel değerde eşitlendiğini doğrulayın.
+5. Aynı sipariş satırının tekrar stok düşmediğini kontrol edin.
+
+## İade ve değişim sınırı
+
+Mevcut 1 dakikalık ters akış yalnızca kullanıcının istediği **yeni sipariş stok düşümünü** yapar. AuraButik'te daha sonra sipariş satırı silinirse, iade yapılırsa veya değişimle yeni satırlar oluşturulursa eski hareketi otomatik geri almaz. İade/değişimlerin de Balkan POS'a yansıması isteniyorsa bunlar için ayrıca hareket tabanlı olay/ledger senkronizasyonu eklenmelidir.
+
+## Güvenlik ve işletim notları
+
+- Gerçek DB parolalarını SQL dosyalarına veya Git'e kaydetmeyin.
+- Native `postgres_fdw` user mapping kaynak DB parolasını hedef veritabanında tutar. Erişimi yalnızca yönetici rollerine verin.
+- `barcode` iki projede de tekil olmalıdır. Mükerrer veya boş barkod varsa envanter fonksiyonu yanlış kayıt güncellemek yerine durur.
+- İşler `pg_cron` ile veritabanı içinde çalışır. Monitor dosyalarındaki `cron.job_run_details` sonuçlarını düzenli kontrol edin.
+- [`09_cleanup_sync.sql`](./09_cleanup_sync.sql) bütün job, bağlantı, takip kaydı ve fonksiyonları kaldırır. Otomasyon devam ederken çalıştırmayın.

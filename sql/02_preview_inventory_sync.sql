@@ -60,21 +60,21 @@ select
   ) as fiyati_degisecek_barkod_sayisi,
   count(*) filter (
     where target_variant_id is null
-      and source_created_at >= current_timestamp - interval '15 days'
+      and source_created_at >= current_timestamp - interval '5 minutes'
   ) as eklenecek_yeni_barkod_sayisi,
   count(distinct source_product_id) filter (
     where target_variant_id is null
-      and source_created_at >= current_timestamp - interval '15 days'
+      and source_created_at >= current_timestamp - interval '5 minutes'
   ) as yeni_veya_eksik_urun_sayisi
 from comparison;
 
--- Son 15 gundeki urunlerden barkodu/varyanti olmayanlar barkodla tasinamaz.
+-- Son 5 dakikadaki urunlerden barkodu/varyanti olmayanlar barkodla tasinamaz.
 select
   p.id,
   p.name,
   p.created_at
 from inventory_sync_source.products p
-where p.created_at >= current_timestamp - interval '15 days'
+where p.created_at >= current_timestamp - interval '5 minutes'
   and not exists (
     select 1
     from inventory_sync_source.product_variants pv
@@ -98,6 +98,6 @@ select
 from inventory_sync_source.products p
 join inventory_sync_source.product_variants pv on pv.product_id = p.id
 left join public.product_variants target_variant on target_variant.barcode = pv.barcode
-where p.created_at >= current_timestamp - interval '15 days'
+where p.created_at >= current_timestamp - interval '5 minutes'
   and target_variant.id is null
 order by p.created_at desc, p.id, pv.barcode;
