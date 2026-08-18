@@ -26,7 +26,11 @@ insert into inventory_sync.sync_state (key, timestamp_value)
 values ('balkan_new_products_started_at', current_timestamp - interval '5 minutes')
 on conflict (key) do nothing;
 
-create or replace function inventory_sync.sync_balkan_to_aurabutik()
+-- Parametreli surum tek seferlik backfill icin de kullanilir. NULL verilirse
+-- kalici baslangic noktasi okunur; tarih verilirse yalnizca o cagri icin kullanilir.
+create or replace function inventory_sync.sync_balkan_to_aurabutik(
+  p_new_products_started_at timestamptz
+)
 returns jsonb
 language plpgsql
 security definer
@@ -54,10 +58,14 @@ begin
     );
   end if;
 
-  select timestamp_value
-    into strict new_products_started_at
-  from inventory_sync.sync_state
-  where key = 'balkan_new_products_started_at';
+  if p_new_products_started_at is null then
+    select timestamp_value
+      into strict new_products_started_at
+    from inventory_sync.sync_state
+    where key = 'balkan_new_products_started_at';
+  else
+    new_products_started_at := p_new_products_started_at;
+  end if;
 
   -- Uzak veriyi tek sefer okuyarak calisma boyunca tutarli bir goruntu kullan.
   -- Uzak okuma sirasinda AuraButik satislarini gereksiz yere bekletmemek icin
@@ -311,6 +319,19 @@ begin
   );
 end
 $function$;
+
+revoke all on function inventory_sync.sync_balkan_to_aurabutik(timestamptz)
+  from public;
+
+-- Cron ve normal manuel kullanim icin parametresiz guvenli sarmalayici.
+create or replace function inventory_sync.sync_balkan_to_aurabutik()
+returns jsonb
+language sql
+security definer
+set search_path = pg_catalog, inventory_sync
+as $wrapper$
+  select inventory_sync.sync_balkan_to_aurabutik(null::timestamptz);
+$wrapper$;
 
 revoke all on function inventory_sync.sync_balkan_to_aurabutik() from public;
 

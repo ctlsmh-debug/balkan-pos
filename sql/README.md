@@ -22,7 +22,18 @@ Yeni ürünlerde yalnızca kayan bir “son 5 dakika” filtresi kullanmak cron 
 - Balkan POS'ta barkod bulunamazsa diğer siparişler devam eder; hatalı satır kaydedilir ve sonraki dakikada yeniden denenir.
 - AuraButik stok değeri Balkan POS'a doğrudan kopyalanmaz. Yalnızca sipariş hareketi gönderilir; böylece iki tarafın birbirinin stok değerini sürekli ezdiği bir döngü oluşmaz.
 
-Sonuçta Balkan POS stok için ana kaynaktır. AuraButik siparişi en geç yaklaşık 1 dakika içinde Balkan POS'a uygulanır; sonraki 5 dakikalık envanter job'ı güncel Balkan POS stoğunu tekrar AuraButik'e taşır.
+Sonuçta Balkan POS stok için ana kaynaktır. AuraButik siparişi normal koşullarda yaklaşık 1 dakika içinde Balkan POS'a uygulanır; sonraki 5 dakikalık envanter job'ı güncel Balkan POS stoğunu tekrar AuraButik'e taşır.
+
+## Stok tutarlılığı garantisi
+
+Bu yapı iki ayrı veritabanı arasında `pg_cron` ve FDW ile çalışan **eventual consistency** modelidir; dağıtık tek transaction değildir. Bu nedenle her an yüzde 100 eşit stok garantisi vermez:
+
+- AuraButik siparişi ile 1 dakikalık Balkan POS aktarımı arasında kısa süreli fark oluşur.
+- 5 dakikalık envanter job'ı sipariş aktarımından hemen önce çalışırsa AuraButik kısa süre eski Balkan POS stok değerini görebilir; sipariş job'ı ve sonraki envanter job'ı sonrasında tekrar yakınsar.
+- FDW bağlantısı veya cron geçici olarak hata verirse senkronizasyon gecikir; job sonraki periyotta yeniden dener.
+- İki mağazada aynı anda son ürün satılıyorsa kısa gecikme nedeniyle oversell riski tamamen sıfırlanamaz.
+
+Çift düşümü önlemek için AuraButik `sale_items.id` kayıtları Balkan POS'ta kalıcı olarak işaretlenir. Job çakışmaları advisory lock ile engellenir, eksik barkodlar hata tablosuna alınır ve cron sonuçları izlenebilir. Kesin anlık stok/oversell koruması gerekiyorsa iki satış kanalı aynı merkezi stok servisine transaction sırasında rezervasyon yaptırmalı veya tek Supabase veritabanını kullanmalıdır.
 
 ## Beklenen tablo şeması
 
@@ -51,18 +62,22 @@ AuraButik sipariş tabloları `orders/order_items` gibi farklı isim veya kolon 
 3. [`03_sync_inventory.sql`](./03_sync_inventory.sql)
    - Kalıcı senkronizasyon fonksiyonunu kurar ve ilk kez manuel çalıştırır.
    - Sonuç JSON'unda `status: "ok"` beklenir.
-4. [`04_schedule_inventory_sync_5min.sql`](./04_schedule_inventory_sync_5min.sql)
+4. [`03a_backfill_last_3_days_once.sql`](./03a_backfill_last_3_days_once.sql) — **yalnızca bir kez**
+   - Balkan POS'ta son 3 günde oluşturulmuş ve AuraButik'te barkodu bulunmayan ürün/varyantları aktarır.
+   - Kalıcı 5 dakikalık ayarı değiştirmez.
+   - Son kontrolde eksik ürün ve barkod sayılarının `0` olması beklenir.
+5. [`04_schedule_inventory_sync_5min.sql`](./04_schedule_inventory_sync_5min.sql)
    - Envanter fonksiyonunu `*/5 * * * *` ile 5 dakikada bir planlar.
 
 ### B. Balkan POS Supabase SQL Editor
 
-5. [`05_setup_aurabutik_orders_fdw_on_balkan.sql`](./05_setup_aurabutik_orders_fdw_on_balkan.sql)
+6. [`05_setup_aurabutik_orders_fdw_on_balkan.sql`](./05_setup_aurabutik_orders_fdw_on_balkan.sql)
    - Kaynak olarak **AuraButik Session pooler** bilgilerini girin.
    - AuraButik'ten yalnızca `sales` ve `sale_items` tablolarını foreign table olarak içe aktarır.
-6. [`06_install_aurabutik_order_pull.sql`](./06_install_aurabutik_order_pull.sql)
+7. [`06_install_aurabutik_order_pull.sql`](./06_install_aurabutik_order_pull.sql)
    - Siparişleri tam bir kez uygulayan fonksiyon ve takip tablolarını kurar.
    - Kurulum anındaki yarışı önlemek için ilk aktivasyonda son 1 dakikayı kapsar; eski siparişleri topluca işlemez.
-7. [`07_schedule_order_stock_pull_1min.sql`](./07_schedule_order_stock_pull_1min.sql)
+8. [`07_schedule_order_stock_pull_1min.sql`](./07_schedule_order_stock_pull_1min.sql)
    - Sipariş kontrolünü `* * * * *` ile dakikada bir planlar.
 
 ## İzleme ve test
