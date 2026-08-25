@@ -84,6 +84,9 @@ AuraButik sipariş tabloları `orders/order_items` gibi farklı isim veya kolon 
 
 - AuraButik'te [`08a_monitor_aurabutik_inventory_job.sql`](./08a_monitor_aurabutik_inventory_job.sql)
 - Balkan POS'ta [`08b_monitor_balkan_order_job.sql`](./08b_monitor_balkan_order_job.sql)
+- AuraButik ürün aktarımı için tek çıktılı ayrıntılı teşhis: [`10_diagnose_aurabutik_product_sync.sql`](./10_diagnose_aurabutik_product_sync.sql)
+
+Teşhis raporu cron tanımını, son 20 cron çalışmasını, FDW bağlantısını, kalıcı başlangıç tarihini, mükerrer barkodları ve AuraButik'te eksik kalan ilk 100 barkodu gösterir. `source_connection_ok: false` ise `source_connection_error`, cron satırı `failed` ise `return_message` alanı kontrol edilmelidir.
 
 Önerilen test:
 
@@ -101,6 +104,7 @@ Mevcut 1 dakikalık ters akış yalnızca kullanıcının istediği **yeni sipar
 
 - Gerçek DB parolalarını SQL dosyalarına veya Git'e kaydetmeyin.
 - Native `postgres_fdw` user mapping kaynak DB parolasını hedef veritabanında tutar. Erişimi yalnızca yönetici rollerine verin.
+- Supabase database parolası sıfırlanırsa mevcut FDW mapping otomatik güncellenmez. AuraButik'teki Balkan POS mapping'i ve gerekiyorsa Balkan POS'taki AuraButik mapping'i yeni parola ile ayrıca güncellenmelidir.
 - `barcode` iki projede de tekil olmalıdır. Mükerrer veya boş barkod varsa envanter fonksiyonu yanlış kayıt güncellemek yerine durur.
 - İşler `pg_cron` ile veritabanı içinde çalışır. Monitor dosyalarındaki `cron.job_run_details` sonuçlarını düzenli kontrol edin.
 - [`09_cleanup_sync.sql`](./09_cleanup_sync.sql) bütün job, bağlantı, takip kaydı ve fonksiyonları kaldırır. Otomasyon devam ederken çalıştırmayın.
