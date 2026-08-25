@@ -88,6 +88,8 @@ AuraButik sipariş tabloları `orders/order_items` gibi farklı isim veya kolon 
 
 Teşhis raporu cron tanımını, son 20 cron çalışmasını, FDW bağlantısını, kalıcı başlangıç tarihini, mükerrer barkodları ve AuraButik'te eksik kalan ilk 100 barkodu gösterir. `source_connection_ok: false` ise `source_connection_error`, cron satırı `failed` ise `return_message` alanı kontrol edilmelidir.
 
+Raporda `missing_barcodes_since_sync_start = 0`, fakat `missing_barcodes_any_age > 0` ise job sağlıklıdır ve eksikler otomasyonun başlangıç tarihinden eskidir. Bu kayıtların tamamını tek seferde aktarmak için AuraButik'te [`03b_backfill_all_missing_once.sql`](./03b_backfill_all_missing_once.sql) çalıştırılabilir. Dosya kalıcı 5 dakikalık ayarı değiştirmez ve tekrar çalıştırıldığında barkod bazında idempotenttir.
+
 Önerilen test:
 
 1. Balkan POS'ta test barkodunun iki projedeki başlangıç stokunu not edin.
